@@ -23,4 +23,4 @@ compat.zlib-ng = "2.3.3"
 mcpplibs.openkal = "*"
 
 [target.'cfg(os = "openkal")']
-platform = "openkal-platform@0.34.8"
+platform = "openkal-platform@0.34.9"
