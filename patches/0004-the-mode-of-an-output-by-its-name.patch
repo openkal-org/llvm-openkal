@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SPeak <speakshen@163.com>
+Date: Fri, 1 Jan 2027 15:50:00 +0900
+Subject: [PATCH] [Support] The mode of an output is set by its name
+
+What openkal has of a file's mode is whether it can be started, and it is said
+by the file's name. FilePermissionsApplier, which gives the output of
+llvm-objcopy and llvm-strip the mode of their input, asked for it by an open
+file, and every copy ended in "Function not implemented". It uses the name, as
+on Windows.
+
+Everything is under __OPENKAL__; other builds are unchanged.
+---
+diff --git a/llvm/lib/Support/FileUtilities.cpp b/llvm/lib/Support/FileUtilities.cpp
+index dbd6c32..4e29d20 100644
+--- a/llvm/lib/Support/FileUtilities.cpp
++++ b/llvm/lib/Support/FileUtilities.cpp
+@@ -318,7 +318,8 @@ Error FilePermissionsApplier::apply(
+     sys::fs::perms Perm = Status.permissions();
+     if (OutputFilename != InputFilename)
+       Perm = static_cast<sys::fs::perms>(Perm & ~sys::fs::getUmask() & ~06000);
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__OPENKAL__)
++    // openkal says by a file's name that it can be started, not by an open file.
+     if (std::error_code EC = sys::fs::setPermissions(OutputFilename, Perm))
+ #else
+     if (std::error_code EC = sys::fs::setPermissions(FD, Perm))
+-- 
+2.53.0
