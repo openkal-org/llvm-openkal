@@ -1,0 +1,73 @@
+name: ci
+
+# The series applies to every release LLVM_VERSIONS names; the image of the last one is built on each architecture and
+# does what tools/image.sh asks of it. xim-pkgindex builds the one that is published, by the same script.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  series:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: The series applies to each release
+        run: |
+          set -euo pipefail
+          grep -v '^#' LLVM_VERSIONS | while read -r version sum; do
+            curl -fsSL --retry 3 -o llvm.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/llvm-project-$version.src.tar.xz"
+            echo "$sum  llvm.tar.xz" | sha256sum -c
+            mkdir -p "llvm-$version"
+            tar -xJf llvm.tar.xz -C "llvm-$version" --strip-components=1 --wildcards '*/llvm/include' '*/llvm/lib/Support' '*/llvm/lib/TargetParser' '*/clang/lib/Frontend'
+            git -C "llvm-$version" init -q
+            while read -r patch; do git -C "llvm-$version" apply "$PWD/patches/$patch"; echo "$version: $patch"; done < patches/series
+          done
+
+  image:
+    name: image ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mcpp-community/setup-mcpp@v1
+      - name: Tools, and room for LLVM
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y cmake ninja-build ccache g++ > /dev/null
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.arch }}-${{ hashFiles('LLVM_VERSIONS', 'patches/**') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ matrix.arch }}-${{ hashFiles('LLVM_VERSIONS', 'patches/**') }}-
+            ccache-${{ matrix.arch }}-
+      - name: The image
+        env:
+          CCACHE_DIR: /home/runner/.cache/ccache
+          CCACHE_MAXSIZE: 4G
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -euo pipefail
+          read -r version sum < <(grep -v '^#' LLVM_VERSIONS | tail -1)
+          curl -fsSL --retry 3 -o llvm.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/llvm-project-$version.src.tar.xz"
+          echo "$sum  llvm.tar.xz" | sha256sum -c
+          mkdir llvm-project && tar -xJf llvm.tar.xz -C llvm-project --strip-components=1 && rm llvm.tar.xz
+          tools/image.sh "$version" llvm-project ${{ matrix.arch }} out
+          ccache --show-stats

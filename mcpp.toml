@@ -1,0 +1,4 @@
+# The members are packages of their own: a project names the one it uses by its name and a commit of this repository,
+# `okgen = { git = "https://github.com/openkal-org/llvm-openkal", rev = "...", tools = ["okgen"] }`.
+[workspace]
+members = ["okgen", "image"]

@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SPeak <speakshen@163.com>
+Date: Fri, 1 Jan 2027 15:00:00 +0900
+Subject: [PATCH] [Support] A lock file is published by a rename that does not replace
+
+openkal makes no second name for a file, which is how LockFileManager publishes
+a lock file with its owner in it. A rename that does not replace
+(KAL_RENAME_NO_REPLACE, the C library's RENAME_NOREPLACE) publishes it as
+atomically and leaves the unique file nothing to remove.
+
+Everything is under __OPENKAL__; other builds are unchanged.
+---
+diff --git a/llvm/lib/Support/LockFileManager.cpp b/llvm/lib/Support/LockFileManager.cpp
+index 564cfc5b2..5ca396362 100644
+--- a/llvm/lib/Support/LockFileManager.cpp
++++ b/llvm/lib/Support/LockFileManager.cpp
+@@ -33,6 +33,10 @@
+ #if LLVM_ON_UNIX
+ #include <unistd.h>
+ #endif
++#if defined(__OPENKAL__)
++#include <fcntl.h>
++#include <sys/syscall.h>
++#endif
+ 
+ #if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && (__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ > 1050)
+ #define USE_OSX_GETHOSTUUID 1
+@@ -235,8 +239,19 @@ Expected<bool> LockFileManager::tryLock() {
+ 
+   while (true) {
+     // Create a link from the lock file name. If this succeeds, we're done.
++#if defined(__OPENKAL__)
++    // openkal makes no second name for a file (its links are symbolic); a
++    // rename that does not replace (KAL_RENAME_NO_REPLACE, the C library's
++    // RENAME_NOREPLACE) publishes the lock file, owner and all, as atomically,
++    // and leaves the unique file nothing to remove.
++    std::error_code EC;
++    if (::syscall(SYS_renameat2, AT_FDCWD, UniqueLockFileName.c_str(), AT_FDCWD,
++                  LockFileName.c_str(), 1 /* RENAME_NOREPLACE */) != 0)
++      EC = std::error_code(errno, std::generic_category());
++#else
+     std::error_code EC =
+         sys::fs::create_link(UniqueLockFileName, LockFileName);
++#endif
+     if (!EC) {
+       RemoveUniqueFile.lockAcquired();
+       Owner = OwnedByUs{};
+-- 
+2.53.0
