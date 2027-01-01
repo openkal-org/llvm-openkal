@@ -1,0 +1,16 @@
+# A program of llvm-project for an ok image: what its build needs from outside CMake (`okgen --help`). A project that
+# builds such a program has it as a tool of its build program and runs it as a `prepare` action, with
+# `${mcpp.contract}`; image/build.mcpp is one.
+[package]
+name    = "okgen"
+version = "0.2.0"
+license = "Apache-2.0 WITH LLVM-exception"
+description = "The objects and libraries of a program of llvm-project for an ok image of openkal"
+
+[targets.okgen]
+kind = "bin"
+main = "src/main.cpp"
+
+[dependencies]
+mcpplibs.os   = "0.4.27"
+nlohmann.json = "3.12.0"

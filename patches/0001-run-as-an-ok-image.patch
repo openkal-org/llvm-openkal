@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SPeak <speakshen@163.com>
+Date: Fri, 1 Jan 2027 15:00:00 +0900
+Subject: [PATCH] [Support] Run as an ok image of openkal
+
+An ok image (openkal clause 12) is one ELF program for each architecture that
+a loader starts on every system, so what LLVM decides from the host when it is
+compiled is decided when the image starts:
+
+- the native path style is the system's (kal_env_system), which
+  is_style_posix and is_style_windows read for Style::native; on Windows a
+  file's real name is made absolute and its dots removed in that style, since
+  the C library's POSIX realpath reads `D:/x` as relative; the in-memory
+  preamble's name is absolute in that style, as the reader resolves it;
+- the program's own name is the image the loader started (kal_env_image), made
+  absolute against the directory the program started in: /proc/self/exe names
+  the loader;
+- the default target is the system's, on the image's architecture;
+- /proc/self/fd names the loader's descriptors and is not read; a file system
+  is local; <endian.h> is the C library's.
+
+Everything is under __OPENKAL__; other builds are unchanged.
+---
+diff --git a/clang/lib/Frontend/PrecompiledPreamble.cpp b/clang/lib/Frontend/PrecompiledPreamble.cpp
+--- a/clang/lib/Frontend/PrecompiledPreamble.cpp
++++ b/clang/lib/Frontend/PrecompiledPreamble.cpp
+@@ -41,7 +41,14 @@ namespace {
+ namespace {
+ 
+ StringRef getInMemoryPreamblePath() {
+-#if defined(LLVM_ON_UNIX)
++#if defined(__OPENKAL__)
++  // Absolute in the system's path style, which an ok image learns when it
++  // starts: a POSIX name is relative on Windows, where the reader resolves it
++  // against the current drive and the overlay holding the preamble does not.
++  return llvm::sys::path::is_style_windows(llvm::sys::path::Style::native)
++             ? "C:\\__clang_tmp\\___clang_inmemory_preamble___"
++             : "/__clang_tmp/___clang_inmemory_preamble___";
++#elif defined(LLVM_ON_UNIX)
+   return "/__clang_tmp/___clang_inmemory_preamble___";
+ #elif defined(_WIN32)
+   return "C:\\__clang_tmp\\___clang_inmemory_preamble___";
+diff --git a/llvm/include/llvm/ADT/bit.h b/llvm/include/llvm/ADT/bit.h
+index 3ac23d6..ccfa337 100644
+--- a/llvm/include/llvm/ADT/bit.h
++++ b/llvm/include/llvm/ADT/bit.h
+@@ -30,7 +30,8 @@
+ 
+ #if defined(__linux__) || defined(__GNU__) || defined(__HAIKU__) ||            \
+     defined(__Fuchsia__) || defined(__EMSCRIPTEN__) || defined(__NetBSD__) ||  \
+-    defined(__OpenBSD__) || defined(__DragonFly__) || defined(__managarm__)
++    defined(__OpenBSD__) || defined(__DragonFly__) || defined(__managarm__) || \
++    defined(__OPENKAL__)
+ #include <endian.h>
+ #elif defined(_AIX)
+ #include <sys/machine.h>
+diff --git a/llvm/include/llvm/Support/Path.h b/llvm/include/llvm/Support/Path.h
+index 28e1e8b..ddbce43 100644
+--- a/llvm/include/llvm/Support/Path.h
++++ b/llvm/include/llvm/Support/Path.h
+@@ -33,6 +33,26 @@ enum class Style {
+   windows = windows_backslash, // deprecated
+ };
+ 
++#if defined(__OPENKAL__)
++namespace detail {
++/// An ok image runs on every system (openkal clause 12): the native style is the
++/// system's, which the image learns when it starts (kal_env_system), not when it
++/// is compiled.
++LLVM_ABI bool native_style_is_windows();
++} // namespace detail
++
++/// Check if \p S uses POSIX path rules.
++inline bool is_style_posix(Style S) {
++  if (S == Style::posix)
++    return true;
++  if (S != Style::native)
++    return false;
++  return !detail::native_style_is_windows();
++}
++
++/// Check if \p S uses Windows path rules.
++inline bool is_style_windows(Style S) { return !is_style_posix(S); }
++#else
+ /// Check if \p S uses POSIX path rules.
+ constexpr bool is_style_posix(Style S) {
+   if (S == Style::posix)
+@@ -48,6 +68,7 @@ constexpr bool is_style_posix(Style S) {
+ 
+ /// Check if \p S uses Windows path rules.
+ constexpr bool is_style_windows(Style S) { return !is_style_posix(S); }
++#endif
+ 
+ /// @name Lexical Component Iterator
+ /// @{
+diff --git a/llvm/lib/Support/Path.cpp b/llvm/lib/Support/Path.cpp
+index 65e2940..d921c56 100644
+--- a/llvm/lib/Support/Path.cpp
++++ b/llvm/lib/Support/Path.cpp
+@@ -33,6 +33,19 @@
+ using namespace llvm;
+ using namespace llvm::support::endian;
+ 
++#if defined(__OPENKAL__)
++#include <openkal/env.h>
++
++bool llvm::sys::path::detail::native_style_is_windows() {
++  static const bool Windows = [] {
++    char System[16];
++    kal_intptr N = kal_env_system(System, sizeof(System));
++    return N == 7 && StringRef(System, 7) == "windows";
++  }();
++  return Windows;
++}
++#endif
++
+ namespace {
+   using llvm::StringRef;
+   using llvm::sys::path::is_separator;
+diff --git a/llvm/lib/Support/Unix/Path.inc b/llvm/lib/Support/Unix/Path.inc
+index d019673..1d8802d 100644
+--- a/llvm/lib/Support/Unix/Path.inc
++++ b/llvm/lib/Support/Unix/Path.inc
+@@ -16,6 +16,9 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "Unix.h"
++#if defined(__OPENKAL__)
++#include <openkal/env.h>
++#endif
+ 
+ #include "llvm/Support/IOSandbox.h"
+ 
+@@ -130,7 +133,7 @@ const file_t kInvalidFile = -1;
+     defined(__CYGWIN__) || defined(__DragonFly__) || defined(_AIX) ||          \
+     defined(__GNU__) ||                                                        \
+     (defined(__sun__) && defined(__svr4__) || defined(__HAIKU__)) ||           \
+-    defined(__managarm__)
++    defined(__managarm__) || defined(__OPENKAL__)
+ static int test_dir(char ret[PATH_MAX], const char *dir, const char *bin) {
+   struct stat sb;
+   char fullpath[PATH_MAX];
+@@ -253,6 +256,22 @@ std::string getMainExecutable(const char *argv0, void *MainAddr) {
+   // If we don't have procfs mounted, fall back to argv[0]
+   if (getprogpath(exe_path, argv0) != NULL)
+     return exe_path;
++#elif defined(__OPENKAL__)
++  // An ok image: the name of the image the loader started (openkal clause 12),
++  // not /proc/self/exe, which names the loader. The name is the one the loader
++  // was given, relative to the directory the program started in where it was
++  // given so; made absolute here, before anything is resolved against another
++  // directory (the resource directory beside the program is).
++  char exe_path[PATH_MAX];
++  kal_intptr n = kal_env_image(exe_path, sizeof(exe_path));
++  if (n > 0 && n < (kal_intptr)sizeof(exe_path)) {
++    SmallString<256> image(StringRef(exe_path, static_cast<size_t>(n)));
++    if (!fs::make_absolute(image))
++      return std::string(image);
++    return std::string(exe_path, static_cast<size_t>(n));
++  }
++  if (getprogpath(exe_path, argv0))
++    return exe_path;
+ #elif defined(__linux__) || defined(__CYGWIN__) || defined(__gnu_hurd__) ||    \
+     defined(__managarm__)
+   char exe_path[PATH_MAX];
+@@ -522,6 +541,9 @@ static bool is_local_impl(struct STATVFS &Vfs) {
+ #elif defined(__EMSCRIPTEN__)
+   // Emscripten doesn't currently support remote filesystem mounts.
+   return true;
++#elif defined(__OPENKAL__)
++  // openkal states no file system kind; local is the answer mmap decisions need.
++  return true;
+ #elif defined(__HAIKU__)
+   // Haiku doesn't expose this information.
+   return false;
+@@ -1031,10 +1053,32 @@ ErrorOr<basic_file_status> directory_entry::status() const {
+ // FreeBSD optionally provides /proc/self/fd, but it is incompatible with
+ // Linux. The thing to use is realpath.
+ //
+-#if !defined(__FreeBSD__) && !defined(__OpenBSD__)
++// An ok image's descriptors are its C library's, not the loader process's: /proc/self/fd
++// names the loader's (openkal clause 12), so a name read there is another file's.
++#if !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__OPENKAL__)
+ #define TRY_PROC_SELF_FD
+ #endif
+ 
++// The real name of a file. On an ok image running on Windows a name is the
++// system's (`D:/x`, `D:\x`), which the C library's POSIX realpath reads as
++// relative: it is made absolute and its dots removed in the Windows style, and
++// it names an existing file (links are not followed there).
++static char *realPathOf(const char *Name, char *Buffer) {
++#if defined(__OPENKAL__)
++  if (llvm::sys::path::detail::native_style_is_windows()) {
++    SmallString<256> Abs(Name);
++    if (llvm::sys::fs::make_absolute(Abs))
++      return nullptr;
++    llvm::sys::path::remove_dots(Abs, /*remove_dot_dot=*/true);
++    if (Abs.size() >= PATH_MAX || ::access(Abs.c_str(), F_OK) != 0)
++      return nullptr;
++    memcpy(Buffer, Abs.c_str(), Abs.size() + 1);
++    return Buffer;
++  }
++#endif
++  return ::realpath(Name, Buffer);
++}
++
+ #if !defined(F_GETPATH) && defined(TRY_PROC_SELF_FD)
+ static bool hasProcSelfFD() {
+   // If we have a /proc filesystem mounted, we can quickly establish the
+@@ -1247,7 +1291,7 @@ std::error_code openFileForRead(const Twine &Name, int &ResultFD,
+     StringRef P = Name.toNullTerminatedStringRef(Storage);
+ 
+     // Use ::realpath to get the real path name
+-    if (::realpath(P.begin(), Buffer) != nullptr)
++    if (realPathOf(P.begin(), Buffer) != nullptr)
+       RealPath->append(Buffer, Buffer + strlen(Buffer));
+ #if defined(TRY_PROC_SELF_FD)
+   }
+@@ -1442,7 +1486,7 @@ std::error_code real_path(const Twine &path, SmallVectorImpl<char> &dest,
+   SmallString<128> Storage;
+   StringRef P = path.toNullTerminatedStringRef(Storage);
+   char Buffer[PATH_MAX];
+-  if (::realpath(P.begin(), Buffer) == nullptr)
++  if (realPathOf(P.begin(), Buffer) == nullptr)
+     return errnoAsErrorCode();
+   dest.append(Buffer, Buffer + strlen(Buffer));
+   return std::error_code();
+diff --git a/llvm/lib/TargetParser/Unix/Host.inc b/llvm/lib/TargetParser/Unix/Host.inc
+index 38b942d..e64bb39 100644
+--- a/llvm/lib/TargetParser/Unix/Host.inc
++++ b/llvm/lib/TargetParser/Unix/Host.inc
+@@ -92,9 +92,37 @@ static std::string updateTripleOSVersion(std::string TargetTripleString) {
+   return TargetTripleString;
+ }
+ 
++#if defined(__OPENKAL__)
++#include <openkal/env.h>
++
++// An ok image runs on every system it serves: the default target is the
++// system's (kal_env_system), on this architecture, not the configured one.
++static std::string openkalDefaultTriple() {
++  char System[16];
++  const kal_intptr N = kal_env_system(System, sizeof(System));
++  const StringRef Name(System, N > 0 ? static_cast<size_t>(N) : 0);
++#if defined(__aarch64__)
++  const bool Arm = true;
++#else
++  const bool Arm = false;
++#endif
++  if (Name == "linux")
++    return Arm ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
++  if (Name == "macos")
++    return Arm ? "arm64-apple-darwin" : "x86_64-apple-darwin";
++  if (Name == "windows")
++    return Arm ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
++  return LLVM_DEFAULT_TARGET_TRIPLE;
++}
++#endif
++
+ std::string sys::getDefaultTargetTriple() {
++#if defined(__OPENKAL__)
++  std::string TargetTripleString = openkalDefaultTriple();
++#else
+   std::string TargetTripleString =
+       updateTripleOSVersion(LLVM_DEFAULT_TARGET_TRIPLE);
++#endif
+ 
+   // Override the default target with an environment variable named by
+   // LLVM_TARGET_TRIPLE_ENV.
+-- 
+2.53.0
